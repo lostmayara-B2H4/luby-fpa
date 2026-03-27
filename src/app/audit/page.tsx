@@ -20,6 +20,7 @@ interface LogRow {
   linhas_processadas: number;
   status: string;
   erro_detalhes: string | null;
+  hash_sha256: string | null;
   criado_em: string;
 }
 
@@ -199,6 +200,9 @@ export default function AuditPage() {
                     <th className="px-4 py-3 text-right text-xs font-medium text-gray-400 uppercase tracking-wider">
                       Linhas
                     </th>
+                    <th className="px-4 py-3 text-left text-xs font-medium text-gray-400 uppercase tracking-wider">
+                      Hash SHA-256
+                    </th>
                     <th className="px-4 py-3 text-center text-xs font-medium text-gray-400 uppercase tracking-wider">
                       Status
                     </th>
@@ -221,6 +225,9 @@ export default function AuditPage() {
                       </td>
                       <td className="px-4 py-3 text-right text-gray-300 font-mono">
                         {log.linhas_processadas ?? 0}
+                      </td>
+                      <td className="px-4 py-3 text-gray-500 text-xs font-mono max-w-[120px] truncate" title={log.hash_sha256 || ''}>
+                        {log.hash_sha256 ? log.hash_sha256.slice(0, 16) + '...' : '—'}
                       </td>
                       <td className="px-4 py-3 text-center">{statusBadge(log.status)}</td>
                     </tr>

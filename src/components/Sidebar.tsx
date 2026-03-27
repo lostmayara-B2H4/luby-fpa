@@ -16,6 +16,11 @@ import {
   ChevronDown,
   ChevronRight,
   LogOut,
+  Heart,
+  Calendar,
+  ListTree,
+  Shield,
+  UserCheck,
 } from 'lucide-react'
 
 const mainNav = [
@@ -26,12 +31,18 @@ const importSubmenu = [
   { label: 'Timesheet', href: '/import/timesheet', icon: FileSpreadsheet },
   { label: 'Receitas', href: '/import/receitas', icon: DollarSign },
   { label: 'Despesas', href: '/import/despesas', icon: FileSpreadsheet },
+  { label: 'Plano de Saúde', href: '/import/plano-saude', icon: Heart },
 ]
 
 const bottomNav = [
   { label: 'De-Para', href: '/depara', icon: GitCompare },
+  { label: 'Visão DT', href: '/depara-dt', icon: UserCheck },
   { label: 'Colaboradores', href: '/colaboradores', icon: Users },
+  { label: 'Custos Brutos', href: '/custos', icon: DollarSign },
+  { label: 'Provisionamentos', href: '/provisionamentos', icon: Calendar },
+  { label: 'Plano de Contas', href: '/plano-contas', icon: ListTree },
   { label: 'Processar Rateios', href: '/rateios', icon: Calculator },
+  { label: 'Permissões', href: '/permissoes', icon: Shield },
   { label: 'Auditoria', href: '/audit', icon: ClipboardList },
 ]
 

@@ -1,4 +1,5 @@
 import { NextRequest } from 'next/server';
+import { createHash } from 'crypto';
 import { getDb } from '@/lib/db';
 
 // ──────────────────────────────────────────────────────────
@@ -237,18 +238,44 @@ export async function POST(request: NextRequest) {
 
           updateAll();
 
+          // ── PASSO 6b: Calcular Ociosidade (P8) ──
+          // Ociosidade = colaboradores ativos com 0 horas no período
+          const colabAtivos = db.prepare(
+            "SELECT nome FROM colaboradores WHERE status = 'Ativo'"
+          ).all() as { nome: string }[];
+          const colabComHoras = new Set(rows.map(r => r.colaborador));
+          const ociosos = colabAtivos.filter(c => !colabComHoras.has(c.nome)).map(c => c.nome);
+
+          // ── PASSO 6c: Validar colaboradores inativos no timesheet (P10) ──
+          const colabInativos = db.prepare(
+            "SELECT nome FROM colaboradores WHERE status = 'Inativo'"
+          ).all() as { nome: string }[];
+          const inativosSet = new Set(colabInativos.map(c => c.nome));
+          const inativosNoTimesheet = rows.filter(r => inativosSet.has(r.colaborador)).map(r => r.colaborador);
+          const inativosUnicos = [...new Set(inativosNoTimesheet)];
+
+          // ── Gerar hash SHA-256 do processamento (P7) ──
+          const hashPayload = JSON.stringify({
+            mes, ano, total_registros: rows.length,
+            soma_rateio_geral: somaRateioGeral,
+            soma_hc_ponderado: somaHcPonderado,
+            timestamp: new Date().toISOString(),
+          });
+          const hashSha256 = createHash('sha256').update(hashPayload).digest('hex');
+
           // Registrar no log de processamento
           const status = rateioGeralValido && rateioBuValido ? 'OK' : 'Alerta';
           db.prepare(`
-            INSERT INTO log_processamento (modulo, acao, arquivo_nome, linhas_processadas, status, erro_detalhes)
-            VALUES (?, ?, ?, ?, ?, ?)
+            INSERT INTO log_processamento (modulo, acao, arquivo_nome, linhas_processadas, status, erro_detalhes, hash_sha256)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
           `).run(
             'rateios',
             'processamento',
             `rateio_${mes}_${ano}`,
             rows.length,
             status,
-            !rateioGeralValido ? `Σ(Rateio_Geral)=${somaRateioGeral.toFixed(6)} != 1.0` : null
+            !rateioGeralValido ? `Σ(Rateio_Geral)=${somaRateioGeral.toFixed(6)} != 1.0` : null,
+            hashSha256
           );
 
           // ── Evento final com resultado completo ──
@@ -260,6 +287,9 @@ export async function POST(request: NextRequest) {
             rateio_geral_valido: rateioGeralValido,
             rateio_bu_valido: rateioBuValido,
             status,
+            hash_sha256: hashSha256,
+            ociosos,
+            inativos_no_timesheet: inativosUnicos,
           });
 
           controller.close();

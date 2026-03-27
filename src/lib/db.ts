@@ -231,6 +231,20 @@ function initializeDatabase(db: Database.Database) {
       linhas_processadas INTEGER DEFAULT 0,
       status TEXT NOT NULL DEFAULT 'OK',
       erro_detalhes TEXT,
+      hash_sha256 TEXT,
+      criado_em TEXT DEFAULT (datetime('now'))
+    )
+  `);
+
+  // ── Permissões / controle de acesso ──
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS permissoes (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      usuario TEXT NOT NULL,
+      senha_hash TEXT NOT NULL,
+      role TEXT NOT NULL DEFAULT 'viewer',
+      bus_permitidas TEXT,
+      ativo INTEGER NOT NULL DEFAULT 1,
       criado_em TEXT DEFAULT (datetime('now'))
     )
   `);
@@ -501,4 +515,66 @@ function seedData(db: Database.Database) {
   insertLog.run('Receitas', 'Importação Mock', 'receitas_fev2026.xlsx', 17, 'OK');
   insertLog.run('Custos', 'Importação Mock', 'custos_fev2026.xlsx', 26, 'OK');
   insertLog.run('DRE', 'Consolidação', null, 45, 'OK');
+
+  // ══════════════════════════════════════════
+  // 9. Permissões — usuários padrão
+  // ══════════════════════════════════════════
+  const insertPermissao = db.prepare(
+    'INSERT INTO permissoes (usuario, senha_hash, role, bus_permitidas) VALUES (?, ?, ?, ?)'
+  );
+  insertPermissao.run('admin', 'luby2026', 'admin', null);
+  insertPermissao.run('finance', 'finance2026', 'finance', null);
+  insertPermissao.run('viewer', 'viewer2026', 'viewer', 'Bank Fin BR,Bank Fin US');
+
+  // ══════════════════════════════════════════
+  // 10. Provisionamentos — dados exemplo
+  // ══════════════════════════════════════════
+  const insertProv = db.prepare(
+    'INSERT INTO provisionamentos (descricao, fornecedor, valor_total, data_inicio, meses_total, bu_id, conta_id, criterio, ativo) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  );
+  insertProv.run('Licença Anual AWS Enterprise', 'AWS', 360000, '2026-01-01', 12, 10, 9, 'Rateio Geral', 1);
+  insertProv.run('Contrato Anual Atlassian', 'Atlassian', 96000, '2026-01-01', 12, 10, 9, 'Rateio Geral', 1);
+  insertProv.run('Seguro D&O Diretoria', 'Porto Seguro', 48000, '2026-01-01', 12, 10, 13, 'Rateio Geral', 1);
+
+  // ══════════════════════════════════════════
+  // 11. Plano de Saúde — dados exemplo Fev/2026
+  // ══════════════════════════════════════════
+  const insertPS = db.prepare(
+    'INSERT INTO plano_saude (colaborador_id, mes, ano, tipo_plano, valor_total) VALUES (?, ?, ?, ?, ?)'
+  );
+  for (let i = 1; i <= 25; i++) {
+    const tipo = i % 3 === 0 ? 'Enfermaria' : i % 3 === 1 ? 'Apartamento' : 'VIP';
+    const valor = tipo === 'VIP' ? 1200 : tipo === 'Apartamento' ? 850 : 550;
+    insertPS.run(i, 2, 2026, tipo, valor);
+  }
+
+  // ══════════════════════════════════════════
+  // 12. De-Para DT — mapeamento DT colaboradores
+  // ══════════════════════════════════════════
+  const insertDeparaDt = db.prepare(
+    'INSERT INTO depara_dt (colaborador, lider_bu, bu_id, vigente_de, vigente_ate) VALUES (?, ?, ?, ?, ?)'
+  );
+  insertDeparaDt.run('Daniel Oliveira', 'Cristovão', 3, '2024-01-01', null);
+  insertDeparaDt.run('Elena Ferreira', 'Cristovão', 3, '2023-04-20', null);
+  insertDeparaDt.run('Ricardo Lopes', 'Cristovão', 3, '2021-11-01', null);
+  insertDeparaDt.run('Felipe Santos', 'Lucas', 4, '2021-08-01', null);
+  insertDeparaDt.run('Thiago Monteiro', 'Lucas', 4, '2020-09-01', null);
+  insertDeparaDt.run('Gabriela Lima', 'Nikolas', 5, '2023-02-15', null);
+  insertDeparaDt.run('Vanessa Ribeiro', 'Nikolas', 5, '2024-03-01', null);
+  insertDeparaDt.run('Henrique Alves', 'Salatiel', 6, '2020-05-01', null);
+  insertDeparaDt.run('William Torres', 'Salatiel', 6, '2025-02-01', null);
+
+  // ══════════════════════════════════════════
+  // 13. Histórico Classificação Omie — dados exemplo
+  // ══════════════════════════════════════════
+  const insertHistOmie = db.prepare(
+    'INSERT INTO historico_classificacao_omie (fornecedor, categoria_omie, estrutura, conta_id, bu_id, confirmado_por) VALUES (?, ?, ?, ?, ?, ?)'
+  );
+  insertHistOmie.run('AWS', 'Cloud Computing', 'COV Indireto', 9, 10, 'admin');
+  insertHistOmie.run('Atlassian', 'Software License', 'COV Indireto', 9, 10, 'admin');
+  insertHistOmie.run('Slack', 'Software License', 'COV Indireto', 9, 10, 'admin');
+  insertHistOmie.run('Udemy', 'Treinamento', 'COV Indireto', 10, 10, 'admin');
+  insertHistOmie.run('BDO', 'Consultoria Contábil', 'SG&A', 13, 10, 'admin');
+  insertHistOmie.run('Agência MKT', 'Marketing', 'SG&A', 15, 10, 'admin');
+  insertHistOmie.run('Imobiliária', 'Ocupação', 'Custos Fixos', 18, 10, 'admin');
 }
