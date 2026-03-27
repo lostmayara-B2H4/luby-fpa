@@ -1,11 +1,12 @@
 'use client'
 
 import { useState } from 'react'
-import { login } from '@/lib/auth'
+import { useRouter } from 'next/navigation'
 
 export default function LoginPage() {
   const [error, setError] = useState('')
   const [loading, setLoading] = useState(false)
+  const router = useRouter()
 
   async function handleSubmit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault()
@@ -13,12 +14,23 @@ export default function LoginPage() {
     setError('')
 
     const formData = new FormData(e.currentTarget)
-    const result = await login(formData)
+    const password = formData.get('password') as string
 
-    if (result?.error) {
-      setError(result.error)
+    const res = await fetch('/api/auth/login', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ password }),
+    })
+
+    const data = await res.json()
+
+    if (!res.ok) {
+      setError(data.error || 'Erro ao fazer login')
       setLoading(false)
+      return
     }
+
+    router.push('/dashboard')
   }
 
   return (
