@@ -151,6 +151,11 @@ export default function DashboardPage() {
   const [ano, setAno] = useState(2026);
   const [cenario, setCenario] = useState('Real');
   const [buFilter, setBuFilter] = useState('');
+  const [isMounted, setIsMounted] = useState(false);
+
+  useEffect(() => {
+    setIsMounted(true);
+  }, []);
 
   const fetchData = useCallback(async () => {
     setLoading(true);
@@ -307,49 +312,53 @@ export default function DashboardPage() {
           {loading ? (
             <div className="h-80 animate-pulse rounded bg-gray-800" />
           ) : data && data.pl_por_bu.length > 0 ? (
-            <ResponsiveContainer width="100%" height={380}>
-              <BarChart
-                data={data.pl_por_bu}
-                margin={{ top: 5, right: 20, left: 20, bottom: 60 }}
-              >
-                <XAxis
-                  dataKey="bu"
-                  tick={{ fill: '#9ca3af', fontSize: 11 }}
-                  angle={-35}
-                  textAnchor="end"
-                  interval={0}
-                  height={80}
-                />
-                <YAxis
-                  tick={{ fill: '#9ca3af', fontSize: 12 }}
-                  tickFormatter={(v: number) =>
-                    `${(v / 1000).toFixed(0)}k`
-                  }
-                />
-                <Tooltip
-                  contentStyle={{
-                    backgroundColor: '#1f2937',
-                    border: '1px solid #374151',
-                    borderRadius: '8px',
-                    color: '#f3f4f6',
-                  }}
-                  formatter={formatTooltipValue}
-                />
-                <Legend wrapperStyle={{ color: '#d1d5db' }} />
-                <Bar
-                  dataKey="receita"
-                  name="Receita"
-                  fill="#3b82f6"
-                  radius={[4, 4, 0, 0]}
-                />
-                <Bar
-                  dataKey="custos"
-                  name="Custos"
-                  fill="#ef4444"
-                  radius={[4, 4, 0, 0]}
-                />
-              </BarChart>
-            </ResponsiveContainer>
+            isMounted ? (
+              <ResponsiveContainer width="100%" height={380}>
+                <BarChart
+                  data={data.pl_por_bu}
+                  margin={{ top: 5, right: 20, left: 20, bottom: 60 }}
+                >
+                  <XAxis
+                    dataKey="bu"
+                    tick={{ fill: '#9ca3af', fontSize: 11 }}
+                    angle={-35}
+                    textAnchor="end"
+                    interval={0}
+                    height={80}
+                  />
+                  <YAxis
+                    tick={{ fill: '#9ca3af', fontSize: 12 }}
+                    tickFormatter={(v: number) =>
+                      `${(v / 1000).toFixed(0)}k`
+                    }
+                  />
+                  <Tooltip
+                    contentStyle={{
+                      backgroundColor: '#1f2937',
+                      border: '1px solid #374151',
+                      borderRadius: '8px',
+                      color: '#f3f4f6',
+                    }}
+                    formatter={formatTooltipValue}
+                  />
+                  <Legend wrapperStyle={{ color: '#d1d5db' }} />
+                  <Bar
+                    dataKey="receita"
+                    name="Receita"
+                    fill="#3b82f6"
+                    radius={[4, 4, 0, 0]}
+                  />
+                  <Bar
+                    dataKey="custos"
+                    name="Custos"
+                    fill="#ef4444"
+                    radius={[4, 4, 0, 0]}
+                  />
+                </BarChart>
+              </ResponsiveContainer>
+            ) : (
+              <div className="h-[380px] animate-pulse rounded bg-gray-800" />
+            )
           ) : (
             <p className="text-center text-gray-500 py-12">
               Nenhum dado encontrado para os filtros selecionados.
