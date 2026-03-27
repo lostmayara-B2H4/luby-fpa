@@ -55,6 +55,7 @@ function initializeDatabase(db: Database.Database) {
       valor_hora REAL,
       status TEXT NOT NULL DEFAULT 'Ativo',
       data_admissao TEXT,
+      data_demissao TEXT,
       lider_bu TEXT,
       FOREIGN KEY (bu_id) REFERENCES bus(id)
     )
@@ -197,7 +198,10 @@ function initializeDatabase(db: Database.Database) {
       cod_dre TEXT,
       nivel_1 TEXT,
       nivel_2 TEXT,
+      nivel_3 TEXT,
+      nivel_4 TEXT,
       conta_nome TEXT,
+      conta_cod TEXT,
       valor REAL NOT NULL DEFAULT 0,
       criterio TEXT,
       fonte TEXT
@@ -225,8 +229,12 @@ function initializeDatabase(db: Database.Database) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS log_processamento (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
+      mes INTEGER,
+      ano INTEGER,
+      cenario TEXT,
       modulo TEXT NOT NULL,
       acao TEXT NOT NULL,
+      usuario TEXT,
       arquivo_nome TEXT,
       linhas_processadas INTEGER DEFAULT 0,
       status TEXT NOT NULL DEFAULT 'OK',
@@ -280,33 +288,68 @@ function seedData(db: Database.Database) {
   for (const bu of bus) insertBu.run(bu.nome, bu.tipo, bu.pais);
 
   // ══════════════════════════════════════════
-  // 2. Plano de Contas (estrutura DRE simplificada)
+  // 2. Plano de Contas — Hierarquia DRE completa conforme documento técnico
+  // cod_dre: 1=RB, 2=Impostos, 4=COV, 6=Custos Fixos, 8=SG&A, 10=D&A, 0=Não Recorrentes
   // ══════════════════════════════════════════
-  const contas = [
-    { codigo: '1', nome: 'Receita Bruta', parent_id: null, nivel: 1, tipo: 'Receita', cod_dre: 'REC_BRUTA' },
-    { codigo: '1.1', nome: 'Impostos sobre Receita', parent_id: 1, nivel: 2, tipo: 'Dedução', cod_dre: 'IMPOSTOS' },
-    { codigo: '1.2', nome: 'Receita Líquida', parent_id: 1, nivel: 2, tipo: 'Receita', cod_dre: 'REC_LIQ' },
-    { codigo: '2', nome: 'COV Direto', parent_id: null, nivel: 1, tipo: 'Custo', cod_dre: 'COV_DIR' },
-    { codigo: '2.1', nome: 'Salários e Encargos', parent_id: 4, nivel: 2, tipo: 'Custo', cod_dre: 'COV_DIR_SAL' },
-    { codigo: '2.2', nome: 'Benefícios', parent_id: 4, nivel: 2, tipo: 'Custo', cod_dre: 'COV_DIR_BEN' },
-    { codigo: '2.3', nome: 'Plano de Saúde', parent_id: 4, nivel: 2, tipo: 'Custo', cod_dre: 'COV_DIR_PS' },
-    { codigo: '3', nome: 'COV Indireto', parent_id: null, nivel: 1, tipo: 'Custo', cod_dre: 'COV_IND' },
-    { codigo: '3.1', nome: 'Infra e Ferramentas', parent_id: 8, nivel: 2, tipo: 'Custo', cod_dre: 'COV_IND_INFRA' },
-    { codigo: '3.2', nome: 'Treinamentos', parent_id: 8, nivel: 2, tipo: 'Custo', cod_dre: 'COV_IND_TRAIN' },
-    { codigo: '4', nome: 'Margem de Contribuição', parent_id: null, nivel: 1, tipo: 'Resultado', cod_dre: 'MARG_CONTRIB' },
-    { codigo: '5', nome: 'SG&A', parent_id: null, nivel: 1, tipo: 'Despesa', cod_dre: 'SGA' },
-    { codigo: '5.1', nome: 'Administrativo', parent_id: 12, nivel: 2, tipo: 'Despesa', cod_dre: 'SGA_ADM' },
-    { codigo: '5.2', nome: 'Comercial', parent_id: 12, nivel: 2, tipo: 'Despesa', cod_dre: 'SGA_COM' },
-    { codigo: '5.3', nome: 'Marketing', parent_id: 12, nivel: 2, tipo: 'Despesa', cod_dre: 'SGA_MKT' },
-    { codigo: '6', nome: 'EBITDA', parent_id: null, nivel: 1, tipo: 'Resultado', cod_dre: 'EBITDA' },
-    { codigo: '7', nome: 'Custos Fixos', parent_id: null, nivel: 1, tipo: 'Custo', cod_dre: 'CUSTOS_FIXOS' },
-    { codigo: '7.1', nome: 'Aluguel e Condomínio', parent_id: 17, nivel: 2, tipo: 'Custo', cod_dre: 'CF_ALUGUEL' },
-    { codigo: '7.2', nome: 'Depreciação', parent_id: 17, nivel: 2, tipo: 'Custo', cod_dre: 'CF_DEPREC' },
+  const contas: Array<{ codigo: string; nome: string; parent_id: number | null; nivel: number; tipo: string; criterio_rateio: string | null; cod_dre: string }> = [
+    // ── RECEITA BRUTA (cod_dre=1) ──
+    { codigo: '100000001', nome: 'Receita Bruta', parent_id: null, nivel: 1, tipo: 'Receita', criterio_rateio: 'DIRETO', cod_dre: '1' },
+    // ── IMPOSTOS (cod_dre=2) ──
+    { codigo: '200000000', nome: 'Impostos sobre Receita', parent_id: null, nivel: 1, tipo: 'Dedução', criterio_rateio: 'DIRETO', cod_dre: '2' },
+    // ── COV (cod_dre=4) ──
+    // COV DIRETO — 1. Remuneração + Benefícios por cargo
+    { codigo: '300000000', nome: 'Remuneração - Desenvolvedor', parent_id: null, nivel: 2, tipo: 'Custo', criterio_rateio: 'DIRETO', cod_dre: '4' },
+    { codigo: '300000001', nome: 'Remuneração - Product Owner', parent_id: null, nivel: 2, tipo: 'Custo', criterio_rateio: 'DIRETO', cod_dre: '4' },
+    { codigo: '300000002', nome: 'Remuneração - Tech Lead', parent_id: null, nivel: 2, tipo: 'Custo', criterio_rateio: 'DIRETO', cod_dre: '4' },
+    { codigo: '300000003', nome: 'Remuneração - Analista de Dados', parent_id: null, nivel: 2, tipo: 'Custo', criterio_rateio: 'DIRETO', cod_dre: '4' },
+    { codigo: '300000004', nome: 'Remuneração - Learner', parent_id: null, nivel: 2, tipo: 'Custo', criterio_rateio: 'DIRETO', cod_dre: '4' },
+    { codigo: '300000005', nome: 'Remuneração - Analista de Teste', parent_id: null, nivel: 2, tipo: 'Custo', criterio_rateio: 'DIRETO', cod_dre: '4' },
+    { codigo: '300000006', nome: 'Remuneração - Designer UX/UI', parent_id: null, nivel: 2, tipo: 'Custo', criterio_rateio: 'DIRETO', cod_dre: '4' },
+    { codigo: '300000007', nome: 'Remuneração - Demais Funções', parent_id: null, nivel: 2, tipo: 'Custo', criterio_rateio: 'DIRETO', cod_dre: '4' },
+    { codigo: '400000000', nome: 'Plano de Saúde', parent_id: null, nivel: 2, tipo: 'Custo', criterio_rateio: 'DIRETO', cod_dre: '4' },
+    // COV DIRETO — 2. Outros
+    { codigo: '500000000', nome: 'Ociosidade', parent_id: null, nivel: 2, tipo: 'Custo', criterio_rateio: 'RATEIO_BU', cod_dre: '4' },
+    { codigo: '600000000', nome: 'Cloud', parent_id: null, nivel: 2, tipo: 'Custo', criterio_rateio: 'RATEIO_BU', cod_dre: '4' },
+    { codigo: '700000000', nome: 'Ferramentas para Desenvolvimento', parent_id: null, nivel: 2, tipo: 'Custo', criterio_rateio: 'RATEIO_BU', cod_dre: '4' },
+    { codigo: '1000000001', nome: 'Alinhamentos de Gestão', parent_id: null, nivel: 2, tipo: 'Custo', criterio_rateio: 'DIRETO', cod_dre: '4' },
+    { codigo: '1000000002', nome: 'Workshop', parent_id: null, nivel: 2, tipo: 'Custo', criterio_rateio: 'DIRETO', cod_dre: '4' },
+    { codigo: '1000000003', nome: 'Demais horas não apontadas', parent_id: null, nivel: 2, tipo: 'Custo', criterio_rateio: 'DIRETO', cod_dre: '4' },
+    // COV INDIRETO — 3. Remuneração Líderes
+    { codigo: '310000000', nome: 'Remuneração Líderes de BU', parent_id: null, nivel: 2, tipo: 'Custo', criterio_rateio: 'RATEIO_BU', cod_dre: '4' },
+    { codigo: '410000000', nome: 'Plano de Saúde Líderes', parent_id: null, nivel: 2, tipo: 'Custo', criterio_rateio: 'RATEIO_BU', cod_dre: '4' },
+    // COV INDIRETO — 4. Outros
+    { codigo: '420000000', nome: 'Viagens e Estadias COV', parent_id: null, nivel: 2, tipo: 'Custo', criterio_rateio: 'RATEIO_BU', cod_dre: '4' },
+    { codigo: '430000000', nome: 'Cursos e Certificações COV', parent_id: null, nivel: 2, tipo: 'Custo', criterio_rateio: 'RATEIO_BU', cod_dre: '4' },
+    { codigo: '440000000', nome: 'Demais Custos COV Indireto', parent_id: null, nivel: 2, tipo: 'Custo', criterio_rateio: 'RATEIO_BU', cod_dre: '4' },
+    // ── CUSTOS FIXOS (cod_dre=6) ──
+    { codigo: '610000000', nome: 'Aluguel', parent_id: null, nivel: 2, tipo: 'Custo', criterio_rateio: 'RATEIO_BU', cod_dre: '6' },
+    { codigo: '620000000', nome: 'Condomínio', parent_id: null, nivel: 2, tipo: 'Custo', criterio_rateio: 'RATEIO_BU', cod_dre: '6' },
+    { codigo: '630000000', nome: 'Energia', parent_id: null, nivel: 2, tipo: 'Custo', criterio_rateio: 'RATEIO_BU', cod_dre: '6' },
+    { codigo: '640000000', nome: 'Internet', parent_id: null, nivel: 2, tipo: 'Custo', criterio_rateio: 'RATEIO_BU', cod_dre: '6' },
+    { codigo: '650000000', nome: 'Demais Ocupação', parent_id: null, nivel: 2, tipo: 'Custo', criterio_rateio: 'RATEIO_BU', cod_dre: '6' },
+    // ── SG&A (cod_dre=8) — 11+ centros de custo ──
+    { codigo: '810000000', nome: 'SG&A 1 - Financeiro/Administrativo', parent_id: null, nivel: 2, tipo: 'Despesa', criterio_rateio: 'RATEIO_GERAL', cod_dre: '8' },
+    { codigo: '820000000', nome: 'SG&A 2 - Recrutamento & Seleção', parent_id: null, nivel: 2, tipo: 'Despesa', criterio_rateio: 'RATEIO_GERAL', cod_dre: '8' },
+    { codigo: '830000000', nome: 'SG&A 3 - DHO', parent_id: null, nivel: 2, tipo: 'Despesa', criterio_rateio: 'RATEIO_GERAL', cod_dre: '8' },
+    { codigo: '840000000', nome: 'SG&A 4 - Departamento Pessoal', parent_id: null, nivel: 2, tipo: 'Despesa', criterio_rateio: 'RATEIO_GERAL', cod_dre: '8' },
+    { codigo: '850000000', nome: 'SG&A 5 - Incubadora', parent_id: null, nivel: 2, tipo: 'Despesa', criterio_rateio: 'RATEIO_GERAL', cod_dre: '8' },
+    { codigo: '860000000', nome: 'SG&A 6 - Comercial BR', parent_id: null, nivel: 2, tipo: 'Despesa', criterio_rateio: 'RATEIO_GERAL', cod_dre: '8' },
+    { codigo: '870000000', nome: 'SG&A 7 - Comercial US', parent_id: null, nivel: 2, tipo: 'Despesa', criterio_rateio: 'RATEIO_GERAL', cod_dre: '8' },
+    { codigo: '880000000', nome: 'SG&A 8 - Marketing', parent_id: null, nivel: 2, tipo: 'Despesa', criterio_rateio: 'RATEIO_GERAL', cod_dre: '8' },
+    { codigo: '890000000', nome: 'SG&A - Diretoria', parent_id: null, nivel: 2, tipo: 'Despesa', criterio_rateio: 'RATEIO_GERAL', cod_dre: '8' },
+    { codigo: '891000000', nome: 'SG&A - PDD', parent_id: null, nivel: 2, tipo: 'Despesa', criterio_rateio: 'RATEIO_GERAL', cod_dre: '8' },
+    { codigo: '892000000', nome: 'SG&A - Corporativo', parent_id: null, nivel: 2, tipo: 'Despesa', criterio_rateio: 'RATEIO_GERAL', cod_dre: '8' },
+    { codigo: '893000000', nome: 'SG&A - Comercial BR Farm', parent_id: null, nivel: 2, tipo: 'Despesa', criterio_rateio: 'RATEIO_GERAL', cod_dre: '8' },
+    { codigo: '894000000', nome: 'SG&A - Segurança e Proteção de Dados', parent_id: null, nivel: 2, tipo: 'Despesa', criterio_rateio: 'RATEIO_GERAL', cod_dre: '8' },
+    // ── DEPRECIAÇÃO / D&A (cod_dre=10) ──
+    { codigo: '1010000000', nome: 'Depreciação e Amortização', parent_id: null, nivel: 1, tipo: 'Custo', criterio_rateio: 'RATEIO_GERAL', cod_dre: '10' },
+    // ── NÃO RECORRENTES (cod_dre=0) ──
+    { codigo: '9000000000', nome: 'Não Recorrentes', parent_id: null, nivel: 1, tipo: 'Outros', criterio_rateio: 'DIRETO', cod_dre: '0' },
   ];
   const insertConta = db.prepare(
-    'INSERT INTO plano_contas (codigo, nome, parent_id, nivel, tipo, cod_dre) VALUES (?, ?, ?, ?, ?, ?)'
+    'INSERT INTO plano_contas (codigo, nome, parent_id, nivel, tipo, criterio_rateio, cod_dre) VALUES (?, ?, ?, ?, ?, ?, ?)'
   );
-  for (const c of contas) insertConta.run(c.codigo, c.nome, c.parent_id, c.nivel, c.tipo, c.cod_dre);
+  for (const c of contas) insertConta.run(c.codigo, c.nome, c.parent_id, c.nivel, c.tipo, c.criterio_rateio, c.cod_dre);
 
   // ══════════════════════════════════════════
   // 3. Colaboradores — 20 pessoas mock
@@ -429,48 +472,53 @@ function seedData(db: Database.Database) {
   // ══════════════════════════════════════════
   // 6. Custos Brutos — Fevereiro/2026
   // ══════════════════════════════════════════
+  // Resolve conta IDs by codigo lookup
+  const findContaId = db.prepare('SELECT id FROM plano_contas WHERE codigo = ?');
+  const cid = (codigo: string) => (findContaId.get(codigo) as { id: number })?.id ?? null;
+
   const custos = [
-    // COV Direto — Salários (conta 5, cod COV_DIR_SAL)
-    { bu_id: 1, conta_id: 5, valor: 185000, criterio: 'HC Ponderado', fonte: 'Folha', descricao: 'Salários Bank Fin BR', fornecedor: 'Folha de Pagamento' },
-    { bu_id: 2, conta_id: 5, valor: 142000, criterio: 'HC Ponderado', fonte: 'Folha', descricao: 'Salários Bank Fin US', fornecedor: 'Folha de Pagamento' },
-    { bu_id: 3, conta_id: 5, valor: 98000, criterio: 'HC Ponderado', fonte: 'Folha', descricao: 'Salários DT-Cristovão', fornecedor: 'Folha de Pagamento' },
-    { bu_id: 4, conta_id: 5, valor: 112000, criterio: 'HC Ponderado', fonte: 'Folha', descricao: 'Salários DT-Lucas', fornecedor: 'Folha de Pagamento' },
-    { bu_id: 5, conta_id: 5, valor: 87000, criterio: 'HC Ponderado', fonte: 'Folha', descricao: 'Salários DT-Nikolas', fornecedor: 'Folha de Pagamento' },
-    { bu_id: 6, conta_id: 5, valor: 95000, criterio: 'HC Ponderado', fonte: 'Folha', descricao: 'Salários DT-Salatiel', fornecedor: 'Folha de Pagamento' },
-    { bu_id: 7, conta_id: 5, valor: 165000, criterio: 'HC Ponderado', fonte: 'Folha', descricao: 'Salários Outsourcing BR', fornecedor: 'Folha de Pagamento' },
-    { bu_id: 8, conta_id: 5, valor: 128000, criterio: 'HC Ponderado', fonte: 'Folha', descricao: 'Salários Outsourcing US', fornecedor: 'Folha de Pagamento' },
-    { bu_id: 9, conta_id: 5, valor: 45000, criterio: 'Direto', fonte: 'Folha', descricao: 'Salários P&D', fornecedor: 'Folha de Pagamento' },
-    { bu_id: 12, conta_id: 5, valor: 52000, criterio: 'HC Ponderado', fonte: 'Folha', descricao: 'Salários Cyber', fornecedor: 'Folha de Pagamento' },
-    { bu_id: 13, conta_id: 5, valor: 68000, criterio: 'HC Ponderado', fonte: 'Folha', descricao: 'Salários Eyna', fornecedor: 'Folha de Pagamento' },
-    { bu_id: 14, conta_id: 5, valor: 72000, criterio: 'HC Ponderado', fonte: 'Folha', descricao: 'Salários Intelipromo', fornecedor: 'Folha de Pagamento' },
-    // COV Direto — Benefícios (conta 6)
-    { bu_id: 1, conta_id: 6, valor: 32000, criterio: 'HC Ponderado', fonte: 'RH', descricao: 'Benefícios Bank Fin BR', fornecedor: 'VR/VA/VT' },
-    { bu_id: 2, conta_id: 6, valor: 28000, criterio: 'HC Ponderado', fonte: 'RH', descricao: 'Benefícios Bank Fin US', fornecedor: 'Benefits' },
-    { bu_id: 7, conta_id: 6, valor: 24000, criterio: 'HC Ponderado', fonte: 'RH', descricao: 'Benefícios Outsourcing BR', fornecedor: 'VR/VA/VT' },
-    { bu_id: 8, conta_id: 6, valor: 22000, criterio: 'HC Ponderado', fonte: 'RH', descricao: 'Benefícios Outsourcing US', fornecedor: 'Benefits' },
-    // COV Indireto — Infra (conta 9)
-    { bu_id: 10, conta_id: 9, valor: 45000, criterio: 'Rateio Geral', fonte: 'Omie', descricao: 'AWS + Azure', fornecedor: 'AWS' },
-    { bu_id: 10, conta_id: 9, valor: 18000, criterio: 'Rateio Geral', fonte: 'Omie', descricao: 'Licenças GitHub/Jira', fornecedor: 'Atlassian' },
-    { bu_id: 10, conta_id: 9, valor: 12000, criterio: 'Rateio Geral', fonte: 'Omie', descricao: 'Slack Enterprise', fornecedor: 'Slack' },
-    // COV Indireto — Treinamentos (conta 10)
-    { bu_id: 10, conta_id: 10, valor: 15000, criterio: 'Rateio Geral', fonte: 'Omie', descricao: 'Udemy Business', fornecedor: 'Udemy' },
-    // SG&A — Administrativo (conta 13)
-    { bu_id: 10, conta_id: 13, valor: 85000, criterio: 'Rateio Geral', fonte: 'Folha', descricao: 'Equipe Corporativa', fornecedor: 'Folha de Pagamento' },
-    { bu_id: 10, conta_id: 13, valor: 12000, criterio: 'Rateio Geral', fonte: 'Omie', descricao: 'Contabilidade', fornecedor: 'BDO' },
-    // SG&A — Comercial (conta 14)
-    { bu_id: 10, conta_id: 14, valor: 35000, criterio: 'Rateio Geral', fonte: 'Folha', descricao: 'Equipe Comercial', fornecedor: 'Folha de Pagamento' },
-    // SG&A — Marketing (conta 15)
-    { bu_id: 10, conta_id: 15, valor: 22000, criterio: 'Rateio Geral', fonte: 'Omie', descricao: 'Marketing Digital', fornecedor: 'Agência MKT' },
-    // Custos Fixos — Aluguel (conta 18)
-    { bu_id: 10, conta_id: 18, valor: 42000, criterio: 'Rateio Geral', fonte: 'Omie', descricao: 'Aluguel escritório', fornecedor: 'Imobiliária' },
-    // Custos Fixos — Depreciação (conta 19)
-    { bu_id: 10, conta_id: 19, valor: 8500, criterio: 'Rateio Geral', fonte: 'Contabilidade', descricao: 'Depreciação equipamentos', fornecedor: 'Contabilidade' },
+    // COV Direto — Remuneração Desenvolvedor (300000000)
+    { bu_id: 1, conta_codigo: '300000000', valor: 185000, criterio: 'DIRETO', fonte: 'Folha', descricao: 'Salários Bank Fin BR', fornecedor: 'Folha de Pagamento' },
+    { bu_id: 2, conta_codigo: '300000000', valor: 142000, criterio: 'DIRETO', fonte: 'Folha', descricao: 'Salários Bank Fin US', fornecedor: 'Folha de Pagamento' },
+    { bu_id: 3, conta_codigo: '300000000', valor: 98000, criterio: 'DIRETO', fonte: 'Folha', descricao: 'Salários DT-Cristovão', fornecedor: 'Folha de Pagamento' },
+    { bu_id: 4, conta_codigo: '300000000', valor: 112000, criterio: 'DIRETO', fonte: 'Folha', descricao: 'Salários DT-Lucas', fornecedor: 'Folha de Pagamento' },
+    { bu_id: 5, conta_codigo: '300000000', valor: 87000, criterio: 'DIRETO', fonte: 'Folha', descricao: 'Salários DT-Nikolas', fornecedor: 'Folha de Pagamento' },
+    { bu_id: 6, conta_codigo: '300000000', valor: 95000, criterio: 'DIRETO', fonte: 'Folha', descricao: 'Salários DT-Salatiel', fornecedor: 'Folha de Pagamento' },
+    { bu_id: 7, conta_codigo: '300000000', valor: 165000, criterio: 'DIRETO', fonte: 'Folha', descricao: 'Salários Outsourcing BR', fornecedor: 'Folha de Pagamento' },
+    { bu_id: 8, conta_codigo: '300000000', valor: 128000, criterio: 'DIRETO', fonte: 'Folha', descricao: 'Salários Outsourcing US', fornecedor: 'Folha de Pagamento' },
+    { bu_id: 9, conta_codigo: '300000000', valor: 45000, criterio: 'DIRETO', fonte: 'Folha', descricao: 'Salários P&D', fornecedor: 'Folha de Pagamento' },
+    { bu_id: 12, conta_codigo: '300000000', valor: 52000, criterio: 'DIRETO', fonte: 'Folha', descricao: 'Salários Cyber', fornecedor: 'Folha de Pagamento' },
+    { bu_id: 13, conta_codigo: '300000000', valor: 68000, criterio: 'DIRETO', fonte: 'Folha', descricao: 'Salários Eyna', fornecedor: 'Folha de Pagamento' },
+    { bu_id: 14, conta_codigo: '300000000', valor: 72000, criterio: 'DIRETO', fonte: 'Folha', descricao: 'Salários Intelipromo', fornecedor: 'Folha de Pagamento' },
+    // COV Direto — Plano de Saúde (400000000)
+    { bu_id: 1, conta_codigo: '400000000', valor: 32000, criterio: 'DIRETO', fonte: 'RH', descricao: 'Plano de Saúde Bank Fin BR', fornecedor: 'Unimed' },
+    { bu_id: 2, conta_codigo: '400000000', valor: 28000, criterio: 'DIRETO', fonte: 'RH', descricao: 'Plano de Saúde Bank Fin US', fornecedor: 'Unimed' },
+    { bu_id: 7, conta_codigo: '400000000', valor: 24000, criterio: 'DIRETO', fonte: 'RH', descricao: 'Plano de Saúde Outsourcing BR', fornecedor: 'Unimed' },
+    { bu_id: 8, conta_codigo: '400000000', valor: 22000, criterio: 'DIRETO', fonte: 'RH', descricao: 'Plano de Saúde Outsourcing US', fornecedor: 'Unimed' },
+    // COV Direto — Cloud (600000000)
+    { bu_id: 10, conta_codigo: '600000000', valor: 45000, criterio: 'RATEIO_BU', fonte: 'Omie', descricao: 'AWS + Azure', fornecedor: 'AWS' },
+    // COV Direto — Ferramentas (700000000)
+    { bu_id: 10, conta_codigo: '700000000', valor: 18000, criterio: 'RATEIO_BU', fonte: 'Omie', descricao: 'Licenças GitHub/Jira', fornecedor: 'Atlassian' },
+    { bu_id: 10, conta_codigo: '700000000', valor: 12000, criterio: 'RATEIO_BU', fonte: 'Omie', descricao: 'Slack Enterprise', fornecedor: 'Slack' },
+    // COV Indireto — Cursos (430000000)
+    { bu_id: 10, conta_codigo: '430000000', valor: 15000, criterio: 'RATEIO_BU', fonte: 'Omie', descricao: 'Udemy Business', fornecedor: 'Udemy' },
+    // SG&A 1 — Financeiro/Administrativo (810000000)
+    { bu_id: 10, conta_codigo: '810000000', valor: 85000, criterio: 'RATEIO_GERAL', fonte: 'Folha', descricao: 'Equipe Corporativa', fornecedor: 'Folha de Pagamento' },
+    { bu_id: 10, conta_codigo: '810000000', valor: 12000, criterio: 'RATEIO_GERAL', fonte: 'Omie', descricao: 'Contabilidade', fornecedor: 'BDO' },
+    // SG&A 6 — Comercial BR (860000000)
+    { bu_id: 10, conta_codigo: '860000000', valor: 35000, criterio: 'RATEIO_GERAL', fonte: 'Folha', descricao: 'Equipe Comercial', fornecedor: 'Folha de Pagamento' },
+    // SG&A 8 — Marketing (880000000)
+    { bu_id: 10, conta_codigo: '880000000', valor: 22000, criterio: 'RATEIO_GERAL', fonte: 'Omie', descricao: 'Marketing Digital', fornecedor: 'Agência MKT' },
+    // Custos Fixos — Aluguel (610000000)
+    { bu_id: 10, conta_codigo: '610000000', valor: 42000, criterio: 'RATEIO_BU', fonte: 'Omie', descricao: 'Aluguel escritório', fornecedor: 'Imobiliária' },
+    // Depreciação / D&A (1010000000)
+    { bu_id: 10, conta_codigo: '1010000000', valor: 8500, criterio: 'RATEIO_GERAL', fonte: 'Contabilidade', descricao: 'Depreciação equipamentos', fornecedor: 'Contabilidade' },
   ];
   const insertCusto = db.prepare(
     'INSERT INTO custos_brutos (mes, ano, cenario, bu_id, conta_id, valor, criterio, fonte, descricao, fornecedor) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
   );
   for (const c of custos) {
-    insertCusto.run(2, 2026, 'Real', c.bu_id, c.conta_id, c.valor, c.criterio, c.fonte, c.descricao, c.fornecedor);
+    insertCusto.run(2, 2026, 'Real', c.bu_id, cid(c.conta_codigo), c.valor, c.criterio, c.fonte, c.descricao, c.fornecedor);
   }
 
   // ══════════════════════════════════════════
@@ -478,10 +526,10 @@ function seedData(db: Database.Database) {
   // ══════════════════════════════════════════
   const buNames = bus.map(b => b.nome);
   const insertDre = db.prepare(
-    'INSERT INTO base_dre (mes, ano, cenario, bu_nome, cod_dre, nivel_1, nivel_2, conta_nome, valor, fonte) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+    'INSERT INTO base_dre (mes, ano, cenario, bu_nome, cod_dre, nivel_1, nivel_2, nivel_3, nivel_4, conta_nome, conta_cod, valor, fonte) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
   );
 
-  // Para cada BU que tem receita, inserir linhas de DRE
+  // Para cada BU que tem receita, inserir linhas de DRE com cod_dre numéricos conforme documento
   const buReceitaMap: Record<number, { bruta: number; impostos: number }> = {};
   for (const r of receitasData) {
     if (!buReceitaMap[r.bu_id]) buReceitaMap[r.bu_id] = { bruta: 0, impostos: 0 };
@@ -492,17 +540,29 @@ function seedData(db: Database.Database) {
   for (const [buIdStr, rec] of Object.entries(buReceitaMap)) {
     const buId = parseInt(buIdStr);
     const buNome = buNames[buId - 1];
-    insertDre.run(2, 2026, 'Real', buNome, 'REC_BRUTA', 'Receita Bruta', null, 'Receita Bruta', rec.bruta, 'Importação');
-    insertDre.run(2, 2026, 'Real', buNome, 'IMPOSTOS', 'Receita Bruta', 'Impostos sobre Receita', 'Impostos sobre Receita', -rec.impostos, 'Importação');
-    insertDre.run(2, 2026, 'Real', buNome, 'REC_LIQ', 'Receita Líquida', null, 'Receita Líquida', rec.bruta - rec.impostos, 'Calculado');
+    insertDre.run(2, 2026, 'Real', buNome, '1', 'RECEITA BRUTA', null, null, null, 'Receita Bruta', '100000001', rec.bruta, 'Importação');
+    insertDre.run(2, 2026, 'Real', buNome, '2', 'IMPOSTOS', null, null, null, 'Impostos sobre Receita', '200000000', -rec.impostos, 'Importação');
   }
 
-  // Custos por BU na DRE
+  // Custos por BU na DRE — usar hierarquia correta
   for (const c of custos) {
     const buNome = buNames[c.bu_id - 1];
-    const conta = contas.find(co => co.codigo === String(c.conta_id)) || contas[c.conta_id - 1];
-    const parentConta = conta?.parent_id ? contas[conta.parent_id - 1] : conta;
-    insertDre.run(2, 2026, 'Real', buNome, conta?.cod_dre || 'OTHER', parentConta?.nome || 'Outros', conta?.nome, conta?.nome || c.descricao, -c.valor, c.fonte);
+    const conta = contas.find(co => co.codigo === c.conta_codigo);
+    if (!conta) continue;
+
+    // Determinar nivel_1 e nivel_2 pela hierarquia DRE
+    let nivel_1 = 'COV';
+    let nivel_2: string | null = 'COV DIRETO';
+    let nivel_3: string | null = '1. Remuneração + Benefícios';
+    const nivel_4: string | null = null;
+
+    if (conta.cod_dre === '6') { nivel_1 = 'CUSTOS FIXOS'; nivel_2 = 'Ocupação'; nivel_3 = '5. Outros'; }
+    else if (conta.cod_dre === '8') { nivel_1 = 'SG&A'; nivel_2 = conta.nome; nivel_3 = null; }
+    else if (conta.cod_dre === '10') { nivel_1 = 'DEPRECIAÇÃO / D&A'; nivel_2 = null; nivel_3 = null; }
+    else if (conta.cod_dre === '0') { nivel_1 = 'NÃO RECORRENTES'; nivel_2 = null; nivel_3 = null; }
+    else if (conta.criterio_rateio === 'RATEIO_BU') { nivel_2 = 'COV DIRETO'; nivel_3 = '2. Outros'; }
+
+    insertDre.run(2, 2026, 'Real', buNome, conta.cod_dre, nivel_1, nivel_2, nivel_3, nivel_4, conta.nome, conta.codigo, -c.valor, c.fonte);
   }
 
   // ══════════════════════════════════════════
@@ -532,9 +592,9 @@ function seedData(db: Database.Database) {
   const insertProv = db.prepare(
     'INSERT INTO provisionamentos (descricao, fornecedor, valor_total, data_inicio, meses_total, bu_id, conta_id, criterio, ativo) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
   );
-  insertProv.run('Licença Anual AWS Enterprise', 'AWS', 360000, '2026-01-01', 12, 10, 9, 'Rateio Geral', 1);
-  insertProv.run('Contrato Anual Atlassian', 'Atlassian', 96000, '2026-01-01', 12, 10, 9, 'Rateio Geral', 1);
-  insertProv.run('Seguro D&O Diretoria', 'Porto Seguro', 48000, '2026-01-01', 12, 10, 13, 'Rateio Geral', 1);
+  insertProv.run('Licença Anual AWS Enterprise', 'AWS', 360000, '2026-01-01', 12, 10, cid('600000000'), 'RATEIO_BU', 1);
+  insertProv.run('Contrato Anual Atlassian', 'Atlassian', 96000, '2026-01-01', 12, 10, cid('700000000'), 'RATEIO_BU', 1);
+  insertProv.run('Seguro D&O Diretoria', 'Porto Seguro', 48000, '2026-01-01', 12, 10, cid('810000000'), 'RATEIO_GERAL', 1);
 
   // ══════════════════════════════════════════
   // 11. Plano de Saúde — dados exemplo Fev/2026
@@ -570,11 +630,13 @@ function seedData(db: Database.Database) {
   const insertHistOmie = db.prepare(
     'INSERT INTO historico_classificacao_omie (fornecedor, categoria_omie, estrutura, conta_id, bu_id, confirmado_por) VALUES (?, ?, ?, ?, ?, ?)'
   );
-  insertHistOmie.run('AWS', 'Cloud Computing', 'COV Indireto', 9, 10, 'admin');
-  insertHistOmie.run('Atlassian', 'Software License', 'COV Indireto', 9, 10, 'admin');
-  insertHistOmie.run('Slack', 'Software License', 'COV Indireto', 9, 10, 'admin');
-  insertHistOmie.run('Udemy', 'Treinamento', 'COV Indireto', 10, 10, 'admin');
-  insertHistOmie.run('BDO', 'Consultoria Contábil', 'SG&A', 13, 10, 'admin');
-  insertHistOmie.run('Agência MKT', 'Marketing', 'SG&A', 15, 10, 'admin');
-  insertHistOmie.run('Imobiliária', 'Ocupação', 'Custos Fixos', 18, 10, 'admin');
+  insertHistOmie.run('AWS', 'Cloud Computing', 'COV Direto', cid('600000000'), 10, 'admin');
+  insertHistOmie.run('Atlassian', 'Software License', 'COV Direto', cid('700000000'), 10, 'admin');
+  insertHistOmie.run('Slack', 'Software License', 'COV Direto', cid('700000000'), 10, 'admin');
+  insertHistOmie.run('Udemy', 'Treinamento', 'COV Indireto', cid('430000000'), 10, 'admin');
+  insertHistOmie.run('BDO', 'Consultoria Contábil', 'SG&A', cid('810000000'), 10, 'admin');
+  insertHistOmie.run('Agência MKT', 'Marketing', 'SG&A', cid('880000000'), 10, 'admin');
+  insertHistOmie.run('Imobiliária', 'Ocupação', 'Custos Fixos', cid('610000000'), 10, 'admin');
+  insertHistOmie.run('LinkedIn Corporation', 'Sistemas', 'SG&A', cid('820000000'), 10, 'admin');
+  insertHistOmie.run('HubSpot', 'CRM', 'SG&A', cid('880000000'), 10, 'admin');
 }

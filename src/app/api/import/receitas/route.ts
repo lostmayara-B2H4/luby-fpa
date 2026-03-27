@@ -4,6 +4,20 @@ import { getDb } from '@/lib/db';
 
 const REQUIRED_COLUMNS = ['cliente', 'projeto'];
 
+// Alíquotas conforme documento técnico — Seção 2 Fonte 10
+const ALIQUOTAS: Record<string, { pis: number; cofins: number; iss: number; ir: number; csll: number }> = {
+  'Internacional': { pis: 0, cofins: 0, iss: 0, ir: 0, csll: 0 },                         // 0%
+  'Nacional/SP': { pis: 0.0065, cofins: 0.03, iss: 0.02, ir: 0.015, csll: 0.01 },          // 8.15%
+  'Nacional/Cornélio': { pis: 0.0065, cofins: 0.03, iss: 0.025, ir: 0.015, csll: 0.01 },   // 8.65%
+  'Nacional/Manaus': { pis: 0.0065, cofins: 0.03, iss: 0.03, ir: 0.015, csll: 0.01 },      // 9.15%
+};
+const DEFAULT_ALIQUOTA = ALIQUOTAS['Nacional/SP'];
+
+function calcularImpostos(receitaBruta: number, regime: string): number {
+  const aliq = ALIQUOTAS[regime] || DEFAULT_ALIQUOTA;
+  return receitaBruta * (aliq.pis + aliq.cofins + aliq.iss + aliq.ir + aliq.csll);
+}
+
 export async function POST(request: NextRequest) {
   const db = getDb();
 
@@ -17,7 +31,13 @@ export async function POST(request: NextRequest) {
 
     const buffer = Buffer.from(await file.arrayBuffer());
     const workbook = XLSX.read(buffer, { type: 'buffer' });
-    const sheetName = workbook.SheetNames[0];
+
+    // Tentar ler aba "Planilha2" primeiro (resumo por projeto), senão primeira aba
+    let sheetName = workbook.SheetNames.find(
+      (name) => name.toLowerCase().includes('planilha2')
+    );
+    if (!sheetName) sheetName = workbook.SheetNames[0];
+
     const sheet = workbook.Sheets[sheetName];
     const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '' });
 
@@ -39,6 +59,7 @@ export async function POST(request: NextRequest) {
       if (norm.includes('receita') && norm.includes('liquida')) colMap['receita_liquida'] = h;
       if (norm.includes('imposto')) colMap['impostos'] = h;
       if (norm.includes('tipo') && norm.includes('fat')) colMap['tipo_fat'] = h;
+      if (norm.includes('regime') || (norm.includes('tipo') && norm.includes('tribut'))) colMap['regime'] = h;
       if (norm.includes('mes') && !norm.includes('meses')) colMap['mes'] = h;
       if (norm.includes('ano')) colMap['ano'] = h;
       if (norm.includes('bu')) colMap['bu'] = h;
@@ -79,10 +100,25 @@ export async function POST(request: NextRequest) {
           }
 
           const receita_bruta = parseFloat(String(row[colMap['receita_bruta']] || '0')) || 0;
-          const impostos = parseFloat(String(row[colMap['impostos']] || '0')) || 0;
+          const regime = colMap['regime'] ? String(row[colMap['regime']] || '').trim() : '';
+
+          // Se impostos não fornecidos, calcular pelas alíquotas do regime tributário
+          let impostos = colMap['impostos'] ? (parseFloat(String(row[colMap['impostos']] || '0')) || 0) : 0;
+          if (!impostos && receita_bruta > 0) {
+            impostos = calcularImpostos(receita_bruta, regime);
+          }
+
           const receita_liquida = colMap['receita_liquida']
             ? (parseFloat(String(row[colMap['receita_liquida']] || '0')) || 0)
             : receita_bruta - impostos;
+
+          // Validação: Líquido ≈ Bruto − Impostos (tolerância R$0.01)
+          if (colMap['receita_liquida']) {
+            const diff = Math.abs(receita_liquida - (receita_bruta - impostos));
+            if (diff > 0.01) {
+              errors.push(`Linha ${i + 2}: Receita Líquida diverge (diferença R$${diff.toFixed(2)})`);
+            }
+          }
 
           const mes = colMap['mes'] ? (parseInt(String(row[colMap['mes']])) || defaultMes) : defaultMes;
           const ano = colMap['ano'] ? (parseInt(String(row[colMap['ano']])) || defaultAno) : defaultAno;
