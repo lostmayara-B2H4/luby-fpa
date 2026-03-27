@@ -1,0 +1,504 @@
+import Database from 'better-sqlite3';
+import path from 'path';
+
+const DB_PATH = path.join(process.cwd(), 'data', 'luby-fpa.db');
+
+let db: Database.Database | null = null;
+
+export function getDb(): Database.Database {
+  if (!db) {
+    db = new Database(DB_PATH);
+    db.pragma('journal_mode = WAL');
+    db.pragma('foreign_keys = ON');
+    initializeDatabase(db);
+  }
+  return db;
+}
+
+function initializeDatabase(db: Database.Database) {
+  // ── Tabela de BUs (Business Units) ──
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS bus (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      nome TEXT NOT NULL UNIQUE,
+      tipo TEXT NOT NULL,
+      pais TEXT NOT NULL DEFAULT 'BR',
+      ativo INTEGER NOT NULL DEFAULT 1
+    )
+  `);
+
+  // ── Plano de Contas hierárquico ──
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS plano_contas (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      codigo TEXT NOT NULL UNIQUE,
+      nome TEXT NOT NULL,
+      parent_id INTEGER,
+      nivel INTEGER NOT NULL DEFAULT 1,
+      tipo TEXT NOT NULL,
+      criterio_rateio TEXT,
+      cod_dre TEXT,
+      ativo INTEGER NOT NULL DEFAULT 1,
+      FOREIGN KEY (parent_id) REFERENCES plano_contas(id)
+    )
+  `);
+
+  // ── Colaboradores ──
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS colaboradores (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      nome TEXT NOT NULL,
+      cargo TEXT NOT NULL,
+      nivel TEXT,
+      bu_id INTEGER NOT NULL,
+      tipo_contrato TEXT NOT NULL DEFAULT 'CLT',
+      valor_hora REAL,
+      status TEXT NOT NULL DEFAULT 'Ativo',
+      data_admissao TEXT,
+      lider_bu TEXT,
+      FOREIGN KEY (bu_id) REFERENCES bus(id)
+    )
+  `);
+
+  // ── De-Para: mapeamento cliente/projeto ──
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS depara (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      cliente_de TEXT NOT NULL,
+      projeto_de TEXT NOT NULL,
+      cliente_para TEXT NOT NULL,
+      projeto_para TEXT NOT NULL,
+      bu_id INTEGER NOT NULL,
+      class_comercial TEXT,
+      tipo_faturamento TEXT,
+      ativo INTEGER NOT NULL DEFAULT 1,
+      FOREIGN KEY (bu_id) REFERENCES bus(id)
+    )
+  `);
+
+  // ── De-Para DT: mapeamento de colaboradores para BUs de DT ──
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS depara_dt (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      colaborador TEXT NOT NULL,
+      lider_bu TEXT,
+      bu_id INTEGER NOT NULL,
+      vigente_de TEXT,
+      vigente_ate TEXT,
+      FOREIGN KEY (bu_id) REFERENCES bus(id)
+    )
+  `);
+
+  // ── Plano de Saúde por colaborador/mês ──
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS plano_saude (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      colaborador_id INTEGER NOT NULL,
+      mes INTEGER NOT NULL,
+      ano INTEGER NOT NULL,
+      tipo_plano TEXT,
+      valor_total REAL NOT NULL DEFAULT 0,
+      FOREIGN KEY (colaborador_id) REFERENCES colaboradores(id)
+    )
+  `);
+
+  // ── Rateios calculados ──
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS rateios (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      mes INTEGER NOT NULL,
+      ano INTEGER NOT NULL,
+      colaborador TEXT NOT NULL,
+      bu_id INTEGER NOT NULL,
+      cliente TEXT,
+      projeto TEXT,
+      cargo TEXT,
+      estrutura TEXT,
+      tipo_fat TEXT,
+      horas_geral REAL DEFAULT 0,
+      horas_proj REAL DEFAULT 0,
+      quant_linhas INTEGER DEFAULT 0,
+      hc_ponderado REAL DEFAULT 0,
+      rateio_geral REAL DEFAULT 0,
+      rateio_br_us REAL DEFAULT 0,
+      rateio_bu REAL DEFAULT 0,
+      rateio_outsourcing REAL DEFAULT 0,
+      remuneracao REAL DEFAULT 0,
+      plano_saude_val REAL DEFAULT 0,
+      FOREIGN KEY (bu_id) REFERENCES bus(id)
+    )
+  `);
+
+  // ── Custos Brutos importados ──
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS custos_brutos (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      mes INTEGER NOT NULL,
+      ano INTEGER NOT NULL,
+      cenario TEXT NOT NULL DEFAULT 'Real',
+      bu_id INTEGER,
+      conta_id INTEGER,
+      valor REAL NOT NULL DEFAULT 0,
+      criterio TEXT,
+      fonte TEXT,
+      descricao TEXT,
+      fornecedor TEXT,
+      FOREIGN KEY (bu_id) REFERENCES bus(id),
+      FOREIGN KEY (conta_id) REFERENCES plano_contas(id)
+    )
+  `);
+
+  // ── Provisionamentos (custos parcelados) ──
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS provisionamentos (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      descricao TEXT NOT NULL,
+      fornecedor TEXT,
+      valor_total REAL NOT NULL,
+      data_inicio TEXT NOT NULL,
+      meses_total INTEGER NOT NULL,
+      bu_id INTEGER,
+      conta_id INTEGER,
+      criterio TEXT,
+      ativo INTEGER NOT NULL DEFAULT 1,
+      FOREIGN KEY (bu_id) REFERENCES bus(id),
+      FOREIGN KEY (conta_id) REFERENCES plano_contas(id)
+    )
+  `);
+
+  // ── Histórico de classificação Omie ──
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS historico_classificacao_omie (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      fornecedor TEXT NOT NULL,
+      categoria_omie TEXT,
+      estrutura TEXT,
+      conta_id INTEGER,
+      bu_id INTEGER,
+      confirmado_por TEXT,
+      criado_em TEXT DEFAULT (datetime('now')),
+      FOREIGN KEY (conta_id) REFERENCES plano_contas(id),
+      FOREIGN KEY (bu_id) REFERENCES bus(id)
+    )
+  `);
+
+  // ── Base DRE (resultado final consolidado) ──
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS base_dre (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      mes INTEGER NOT NULL,
+      ano INTEGER NOT NULL,
+      cenario TEXT NOT NULL DEFAULT 'Real',
+      bu_nome TEXT,
+      cliente TEXT,
+      projeto TEXT,
+      cargo TEXT,
+      colaborador TEXT,
+      cod_dre TEXT,
+      nivel_1 TEXT,
+      nivel_2 TEXT,
+      conta_nome TEXT,
+      valor REAL NOT NULL DEFAULT 0,
+      criterio TEXT,
+      fonte TEXT
+    )
+  `);
+
+  // ── Receitas por cliente/projeto ──
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS receitas (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      mes INTEGER NOT NULL,
+      ano INTEGER NOT NULL,
+      cliente TEXT NOT NULL,
+      projeto TEXT NOT NULL,
+      bu_id INTEGER NOT NULL,
+      receita_bruta REAL NOT NULL DEFAULT 0,
+      impostos REAL NOT NULL DEFAULT 0,
+      receita_liquida REAL NOT NULL DEFAULT 0,
+      tipo_fat TEXT,
+      FOREIGN KEY (bu_id) REFERENCES bus(id)
+    )
+  `);
+
+  // ── Log de processamento / auditoria ──
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS log_processamento (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      modulo TEXT NOT NULL,
+      acao TEXT NOT NULL,
+      arquivo_nome TEXT,
+      linhas_processadas INTEGER DEFAULT 0,
+      status TEXT NOT NULL DEFAULT 'OK',
+      erro_detalhes TEXT,
+      criado_em TEXT DEFAULT (datetime('now'))
+    )
+  `);
+
+  // Popular dados mock se tabelas estiverem vazias
+  const count = db.prepare('SELECT COUNT(*) as c FROM bus').get() as { c: number };
+  if (count.c === 0) {
+    seedData(db);
+  }
+}
+
+function seedData(db: Database.Database) {
+  // ══════════════════════════════════════════
+  // 1. BUs — 14 unidades de negócio exatas
+  // ══════════════════════════════════════════
+  const bus = [
+    { nome: 'Bank Fin BR', tipo: 'Produto', pais: 'BR' },
+    { nome: 'Bank Fin US', tipo: 'Produto', pais: 'US' },
+    { nome: 'DT-Cristovão', tipo: 'DT', pais: 'BR' },
+    { nome: 'DT-Lucas', tipo: 'DT', pais: 'BR' },
+    { nome: 'DT-Nikolas', tipo: 'DT', pais: 'BR' },
+    { nome: 'DT-Salatiel', tipo: 'DT', pais: 'BR' },
+    { nome: 'Outsourcing BR', tipo: 'Outsourcing', pais: 'BR' },
+    { nome: 'Outsourcing US', tipo: 'Outsourcing', pais: 'US' },
+    { nome: 'P&D', tipo: 'P&D', pais: 'BR' },
+    { nome: 'Corporativo', tipo: 'Corporativo', pais: 'BR' },
+    { nome: 'Corporativo Provisão', tipo: 'Corporativo', pais: 'BR' },
+    { nome: 'Cyber & Privacy', tipo: 'Produto', pais: 'BR' },
+    { nome: 'Eyna', tipo: 'Produto', pais: 'BR' },
+    { nome: 'Intelipromo', tipo: 'Produto', pais: 'BR' },
+  ];
+  const insertBu = db.prepare('INSERT INTO bus (nome, tipo, pais) VALUES (?, ?, ?)');
+  for (const bu of bus) insertBu.run(bu.nome, bu.tipo, bu.pais);
+
+  // ══════════════════════════════════════════
+  // 2. Plano de Contas (estrutura DRE simplificada)
+  // ══════════════════════════════════════════
+  const contas = [
+    { codigo: '1', nome: 'Receita Bruta', parent_id: null, nivel: 1, tipo: 'Receita', cod_dre: 'REC_BRUTA' },
+    { codigo: '1.1', nome: 'Impostos sobre Receita', parent_id: 1, nivel: 2, tipo: 'Dedução', cod_dre: 'IMPOSTOS' },
+    { codigo: '1.2', nome: 'Receita Líquida', parent_id: 1, nivel: 2, tipo: 'Receita', cod_dre: 'REC_LIQ' },
+    { codigo: '2', nome: 'COV Direto', parent_id: null, nivel: 1, tipo: 'Custo', cod_dre: 'COV_DIR' },
+    { codigo: '2.1', nome: 'Salários e Encargos', parent_id: 4, nivel: 2, tipo: 'Custo', cod_dre: 'COV_DIR_SAL' },
+    { codigo: '2.2', nome: 'Benefícios', parent_id: 4, nivel: 2, tipo: 'Custo', cod_dre: 'COV_DIR_BEN' },
+    { codigo: '2.3', nome: 'Plano de Saúde', parent_id: 4, nivel: 2, tipo: 'Custo', cod_dre: 'COV_DIR_PS' },
+    { codigo: '3', nome: 'COV Indireto', parent_id: null, nivel: 1, tipo: 'Custo', cod_dre: 'COV_IND' },
+    { codigo: '3.1', nome: 'Infra e Ferramentas', parent_id: 8, nivel: 2, tipo: 'Custo', cod_dre: 'COV_IND_INFRA' },
+    { codigo: '3.2', nome: 'Treinamentos', parent_id: 8, nivel: 2, tipo: 'Custo', cod_dre: 'COV_IND_TRAIN' },
+    { codigo: '4', nome: 'Margem de Contribuição', parent_id: null, nivel: 1, tipo: 'Resultado', cod_dre: 'MARG_CONTRIB' },
+    { codigo: '5', nome: 'SG&A', parent_id: null, nivel: 1, tipo: 'Despesa', cod_dre: 'SGA' },
+    { codigo: '5.1', nome: 'Administrativo', parent_id: 12, nivel: 2, tipo: 'Despesa', cod_dre: 'SGA_ADM' },
+    { codigo: '5.2', nome: 'Comercial', parent_id: 12, nivel: 2, tipo: 'Despesa', cod_dre: 'SGA_COM' },
+    { codigo: '5.3', nome: 'Marketing', parent_id: 12, nivel: 2, tipo: 'Despesa', cod_dre: 'SGA_MKT' },
+    { codigo: '6', nome: 'EBITDA', parent_id: null, nivel: 1, tipo: 'Resultado', cod_dre: 'EBITDA' },
+    { codigo: '7', nome: 'Custos Fixos', parent_id: null, nivel: 1, tipo: 'Custo', cod_dre: 'CUSTOS_FIXOS' },
+    { codigo: '7.1', nome: 'Aluguel e Condomínio', parent_id: 17, nivel: 2, tipo: 'Custo', cod_dre: 'CF_ALUGUEL' },
+    { codigo: '7.2', nome: 'Depreciação', parent_id: 17, nivel: 2, tipo: 'Custo', cod_dre: 'CF_DEPREC' },
+  ];
+  const insertConta = db.prepare(
+    'INSERT INTO plano_contas (codigo, nome, parent_id, nivel, tipo, cod_dre) VALUES (?, ?, ?, ?, ?, ?)'
+  );
+  for (const c of contas) insertConta.run(c.codigo, c.nome, c.parent_id, c.nivel, c.tipo, c.cod_dre);
+
+  // ══════════════════════════════════════════
+  // 3. Colaboradores — 20 pessoas mock
+  // ══════════════════════════════════════════
+  const colaboradores = [
+    { nome: 'Ana Silva', cargo: 'Tech Lead', nivel: 'Senior', bu_id: 1, tipo_contrato: 'CLT', valor_hora: 185, data_admissao: '2021-03-15', lider_bu: 'Cristovão' },
+    { nome: 'Bruno Costa', cargo: 'Desenvolvedor', nivel: 'Pleno', bu_id: 1, tipo_contrato: 'CLT', valor_hora: 120, data_admissao: '2022-06-01', lider_bu: 'Cristovão' },
+    { nome: 'Carla Mendes', cargo: 'Product Owner', nivel: 'Senior', bu_id: 2, tipo_contrato: 'CLT', valor_hora: 165, data_admissao: '2020-11-10', lider_bu: 'Lucas' },
+    { nome: 'Daniel Oliveira', cargo: 'Desenvolvedor', nivel: 'Junior', bu_id: 3, tipo_contrato: 'CLT', valor_hora: 75, data_admissao: '2024-01-08', lider_bu: 'Cristovão' },
+    { nome: 'Elena Ferreira', cargo: 'Designer UX', nivel: 'Pleno', bu_id: 3, tipo_contrato: 'PJ', valor_hora: 130, data_admissao: '2023-04-20', lider_bu: 'Cristovão' },
+    { nome: 'Felipe Santos', cargo: 'Desenvolvedor', nivel: 'Senior', bu_id: 4, tipo_contrato: 'CLT', valor_hora: 155, data_admissao: '2021-08-01', lider_bu: 'Lucas' },
+    { nome: 'Gabriela Lima', cargo: 'Analista de Dados', nivel: 'Pleno', bu_id: 5, tipo_contrato: 'CLT', valor_hora: 110, data_admissao: '2023-02-15', lider_bu: 'Nikolas' },
+    { nome: 'Henrique Alves', cargo: 'Tech Lead', nivel: 'Senior', bu_id: 6, tipo_contrato: 'CLT', valor_hora: 180, data_admissao: '2020-05-01', lider_bu: 'Salatiel' },
+    { nome: 'Isabela Rocha', cargo: 'Desenvolvedor', nivel: 'Pleno', bu_id: 7, tipo_contrato: 'CLT', valor_hora: 125, data_admissao: '2022-09-12', lider_bu: null },
+    { nome: 'João Pedro Martins', cargo: 'Desenvolvedor', nivel: 'Senior', bu_id: 7, tipo_contrato: 'CLT', valor_hora: 150, data_admissao: '2021-01-20', lider_bu: null },
+    { nome: 'Karen Nascimento', cargo: 'Product Owner', nivel: 'Senior', bu_id: 8, tipo_contrato: 'PJ', valor_hora: 200, data_admissao: '2022-03-01', lider_bu: null },
+    { nome: 'Lucas Barbosa', cargo: 'Desenvolvedor', nivel: 'Junior', bu_id: 9, tipo_contrato: 'CLT', valor_hora: 70, data_admissao: '2025-01-10', lider_bu: null },
+    { nome: 'Mariana Souza', cargo: 'Analista de Dados', nivel: 'Senior', bu_id: 10, tipo_contrato: 'CLT', valor_hora: 140, data_admissao: '2020-02-01', lider_bu: null },
+    { nome: 'Nathan Pereira', cargo: 'Desenvolvedor', nivel: 'Pleno', bu_id: 12, tipo_contrato: 'CLT', valor_hora: 130, data_admissao: '2023-07-15', lider_bu: null },
+    { nome: 'Olivia Cardoso', cargo: 'Designer UX', nivel: 'Senior', bu_id: 13, tipo_contrato: 'PJ', valor_hora: 160, data_admissao: '2022-11-01', lider_bu: null },
+    { nome: 'Paulo Henrique', cargo: 'Tech Lead', nivel: 'Senior', bu_id: 14, tipo_contrato: 'CLT', valor_hora: 175, data_admissao: '2021-06-15', lider_bu: null },
+    { nome: 'Rafaela Dias', cargo: 'Desenvolvedor', nivel: 'Pleno', bu_id: 2, tipo_contrato: 'CLT', valor_hora: 135, data_admissao: '2023-01-10', lider_bu: 'Lucas' },
+    { nome: 'Thiago Monteiro', cargo: 'Desenvolvedor', nivel: 'Senior', bu_id: 4, tipo_contrato: 'CLT', valor_hora: 160, data_admissao: '2020-09-01', lider_bu: 'Lucas' },
+    { nome: 'Vanessa Ribeiro', cargo: 'Analista de Dados', nivel: 'Pleno', bu_id: 5, tipo_contrato: 'CLT', valor_hora: 115, data_admissao: '2024-03-01', lider_bu: 'Nikolas' },
+    { nome: 'William Torres', cargo: 'Desenvolvedor', nivel: 'Junior', bu_id: 6, tipo_contrato: 'CLT', valor_hora: 80, data_admissao: '2025-02-01', lider_bu: 'Salatiel' },
+    { nome: 'Amanda Gomes', cargo: 'Analista de Teste', nivel: 'Pleno', bu_id: 1, tipo_contrato: 'CLT', valor_hora: 105, data_admissao: '2023-05-10', lider_bu: 'Cristovão' },
+    { nome: 'Ricardo Lopes', cargo: 'Desenvolvedor', nivel: 'Senior', bu_id: 3, tipo_contrato: 'CLT', valor_hora: 160, data_admissao: '2021-11-01', lider_bu: 'Cristovão' },
+    { nome: 'Fernanda Azevedo', cargo: 'Product Owner', nivel: 'Senior', bu_id: 7, tipo_contrato: 'CLT', valor_hora: 170, data_admissao: '2022-04-15', lider_bu: null },
+    { nome: 'Gustavo Campos', cargo: 'Desenvolvedor', nivel: 'Pleno', bu_id: 13, tipo_contrato: 'CLT', valor_hora: 125, data_admissao: '2023-09-01', lider_bu: null },
+    { nome: 'Larissa Vieira', cargo: 'Analista de Teste', nivel: 'Senior', bu_id: 14, tipo_contrato: 'CLT', valor_hora: 135, data_admissao: '2022-07-20', lider_bu: null },
+  ];
+  const insertColab = db.prepare(
+    'INSERT INTO colaboradores (nome, cargo, nivel, bu_id, tipo_contrato, valor_hora, data_admissao, lider_bu) VALUES (?, ?, ?, ?, ?, ?, ?, ?)'
+  );
+  for (const c of colaboradores) {
+    insertColab.run(c.nome, c.cargo, c.nivel, c.bu_id, c.tipo_contrato, c.valor_hora, c.data_admissao, c.lider_bu);
+  }
+
+  // ══════════════════════════════════════════
+  // 4. De-Para — 30 mapeamentos de projetos
+  // ══════════════════════════════════════════
+  const deparas = [
+    { cliente_de: 'Banco ABC', projeto_de: 'PIX-2026', cliente_para: 'Banco ABC', projeto_para: 'PIX Integration', bu_id: 1, class_comercial: 'Produto', tipo_faturamento: 'Fixed Price' },
+    { cliente_de: 'Banco ABC', projeto_de: 'OPEN-BANK', cliente_para: 'Banco ABC', projeto_para: 'Open Banking', bu_id: 1, class_comercial: 'Produto', tipo_faturamento: 'T&M' },
+    { cliente_de: 'First National', projeto_de: 'CORE-BANK', cliente_para: 'First National Bank', projeto_para: 'Core Banking', bu_id: 2, class_comercial: 'Produto', tipo_faturamento: 'Fixed Price' },
+    { cliente_de: 'First National', projeto_de: 'MOBILE-APP', cliente_para: 'First National Bank', projeto_para: 'Mobile App', bu_id: 2, class_comercial: 'Produto', tipo_faturamento: 'T&M' },
+    { cliente_de: 'TechCorp', projeto_de: 'ERP-IMPL', cliente_para: 'TechCorp Ltda', projeto_para: 'ERP Implementation', bu_id: 3, class_comercial: 'Serviço', tipo_faturamento: 'T&M' },
+    { cliente_de: 'TechCorp', projeto_de: 'DATA-LAKE', cliente_para: 'TechCorp Ltda', projeto_para: 'Data Lake', bu_id: 3, class_comercial: 'Serviço', tipo_faturamento: 'T&M' },
+    { cliente_de: 'MegaRetail', projeto_de: 'E-COMM', cliente_para: 'MegaRetail SA', projeto_para: 'E-Commerce Platform', bu_id: 4, class_comercial: 'Serviço', tipo_faturamento: 'Fixed Price' },
+    { cliente_de: 'MegaRetail', projeto_de: 'BI-DASH', cliente_para: 'MegaRetail SA', projeto_para: 'BI Dashboard', bu_id: 4, class_comercial: 'Serviço', tipo_faturamento: 'T&M' },
+    { cliente_de: 'HealthPlus', projeto_de: 'TELE-MED', cliente_para: 'HealthPlus Tech', projeto_para: 'Telemedicina', bu_id: 5, class_comercial: 'Serviço', tipo_faturamento: 'T&M' },
+    { cliente_de: 'HealthPlus', projeto_de: 'PAC-MGMT', cliente_para: 'HealthPlus Tech', projeto_para: 'Gestão Pacientes', bu_id: 5, class_comercial: 'Serviço', tipo_faturamento: 'Fixed Price' },
+    { cliente_de: 'AutoMakers', projeto_de: 'IOT-FLEET', cliente_para: 'AutoMakers BR', projeto_para: 'IoT Fleet', bu_id: 6, class_comercial: 'Serviço', tipo_faturamento: 'T&M' },
+    { cliente_de: 'AutoMakers', projeto_de: 'PRED-MAINT', cliente_para: 'AutoMakers BR', projeto_para: 'Predictive Maintenance', bu_id: 6, class_comercial: 'Serviço', tipo_faturamento: 'T&M' },
+    { cliente_de: 'LogiTrans', projeto_de: 'TMS-V2', cliente_para: 'LogiTrans', projeto_para: 'TMS v2', bu_id: 7, class_comercial: 'Outsourcing', tipo_faturamento: 'T&M' },
+    { cliente_de: 'LogiTrans', projeto_de: 'WMS-INT', cliente_para: 'LogiTrans', projeto_para: 'WMS Integration', bu_id: 7, class_comercial: 'Outsourcing', tipo_faturamento: 'T&M' },
+    { cliente_de: 'CloudBase Inc', projeto_de: 'SAAS-PLAT', cliente_para: 'CloudBase Inc', projeto_para: 'SaaS Platform', bu_id: 8, class_comercial: 'Outsourcing', tipo_faturamento: 'T&M' },
+    { cliente_de: 'CloudBase Inc', projeto_de: 'API-GW', cliente_para: 'CloudBase Inc', projeto_para: 'API Gateway', bu_id: 8, class_comercial: 'Outsourcing', tipo_faturamento: 'Fixed Price' },
+    { cliente_de: 'Luby Internal', projeto_de: 'RD-AI', cliente_para: 'Luby', projeto_para: 'P&D Inteligência Artificial', bu_id: 9, class_comercial: 'Interno', tipo_faturamento: 'Interno' },
+    { cliente_de: 'Luby Internal', projeto_de: 'RD-BLOCK', cliente_para: 'Luby', projeto_para: 'P&D Blockchain', bu_id: 9, class_comercial: 'Interno', tipo_faturamento: 'Interno' },
+    { cliente_de: 'Luby Internal', projeto_de: 'CORP-FIN', cliente_para: 'Luby', projeto_para: 'FP&A', bu_id: 10, class_comercial: 'Interno', tipo_faturamento: 'Interno' },
+    { cliente_de: 'Luby Internal', projeto_de: 'CORP-RH', cliente_para: 'Luby', projeto_para: 'Recursos Humanos', bu_id: 10, class_comercial: 'Interno', tipo_faturamento: 'Interno' },
+    { cliente_de: 'SecureBank', projeto_de: 'PEN-TEST', cliente_para: 'SecureBank', projeto_para: 'Pentest Anual', bu_id: 12, class_comercial: 'Serviço', tipo_faturamento: 'Fixed Price' },
+    { cliente_de: 'SecureBank', projeto_de: 'SOC-IMPL', cliente_para: 'SecureBank', projeto_para: 'SOC Implementation', bu_id: 12, class_comercial: 'Serviço', tipo_faturamento: 'T&M' },
+    { cliente_de: 'Eyna Platform', projeto_de: 'EYNA-CORE', cliente_para: 'Eyna', projeto_para: 'Eyna Core Platform', bu_id: 13, class_comercial: 'Produto', tipo_faturamento: 'SaaS' },
+    { cliente_de: 'Eyna Platform', projeto_de: 'EYNA-MOBILE', cliente_para: 'Eyna', projeto_para: 'Eyna Mobile', bu_id: 13, class_comercial: 'Produto', tipo_faturamento: 'SaaS' },
+    { cliente_de: 'InteliPromo', projeto_de: 'PROMO-ENGINE', cliente_para: 'Intelipromo', projeto_para: 'Promotion Engine', bu_id: 14, class_comercial: 'Produto', tipo_faturamento: 'SaaS' },
+    { cliente_de: 'InteliPromo', projeto_de: 'PROMO-DASH', cliente_para: 'Intelipromo', projeto_para: 'Dashboard Analytics', bu_id: 14, class_comercial: 'Produto', tipo_faturamento: 'SaaS' },
+    { cliente_de: 'EdTech Pro', projeto_de: 'LMS-V3', cliente_para: 'EdTech Pro', projeto_para: 'LMS v3', bu_id: 7, class_comercial: 'Outsourcing', tipo_faturamento: 'T&M' },
+    { cliente_de: 'FinServ Global', projeto_de: 'RISK-ENGINE', cliente_para: 'FinServ Global', projeto_para: 'Risk Engine', bu_id: 1, class_comercial: 'Produto', tipo_faturamento: 'Fixed Price' },
+    { cliente_de: 'GovDigital', projeto_de: 'PORTAL-GOV', cliente_para: 'GovDigital', projeto_para: 'Portal Cidadão', bu_id: 5, class_comercial: 'Serviço', tipo_faturamento: 'Fixed Price' },
+    { cliente_de: 'AgroSmart', projeto_de: 'FARM-IOT', cliente_para: 'AgroSmart', projeto_para: 'Farm IoT Platform', bu_id: 6, class_comercial: 'Serviço', tipo_faturamento: 'T&M' },
+    { cliente_de: 'BANCO DO BRASIL', projeto_de: 'PIX-CORP', cliente_para: 'Banco do Brasil', projeto_para: 'PIX Corporativo', bu_id: 1, class_comercial: 'Produto', tipo_faturamento: 'Fixed Price' },
+    { cliente_de: 'ITAÚ', projeto_de: 'CARTOES-V2', cliente_para: 'Itaú Unibanco', projeto_para: 'Cartões v2', bu_id: 1, class_comercial: 'Produto', tipo_faturamento: 'T&M' },
+    { cliente_de: 'BRADESCO', projeto_de: 'OPEN-FIN', cliente_para: 'Bradesco', projeto_para: 'Open Finance', bu_id: 2, class_comercial: 'Produto', tipo_faturamento: 'Fixed Price' },
+    { cliente_de: 'Ambev', projeto_de: 'SUPPLY-CHAIN', cliente_para: 'Ambev SA', projeto_para: 'Supply Chain Digital', bu_id: 7, class_comercial: 'Outsourcing', tipo_faturamento: 'T&M' },
+    { cliente_de: 'Votorantim', projeto_de: 'ESG-DASH', cliente_para: 'Votorantim Cimentos', projeto_para: 'ESG Dashboard', bu_id: 4, class_comercial: 'Serviço', tipo_faturamento: 'Fixed Price' },
+    { cliente_de: 'Localiza', projeto_de: 'FLEET-APP', cliente_para: 'Localiza', projeto_para: 'Fleet Management App', bu_id: 5, class_comercial: 'Serviço', tipo_faturamento: 'T&M' },
+    { cliente_de: 'Stone', projeto_de: 'PAY-API', cliente_para: 'Stone Pagamentos', projeto_para: 'Payment API', bu_id: 8, class_comercial: 'Outsourcing', tipo_faturamento: 'T&M' },
+    { cliente_de: 'Nubank', projeto_de: 'RISK-ML', cliente_para: 'Nubank', projeto_para: 'Risk ML Models', bu_id: 12, class_comercial: 'Serviço', tipo_faturamento: 'T&M' },
+    { cliente_de: 'Magazine Luiza', projeto_de: 'MKTPLACE', cliente_para: 'Magalu', projeto_para: 'Marketplace Integration', bu_id: 3, class_comercial: 'Serviço', tipo_faturamento: 'T&M' },
+    { cliente_de: 'TOTVS', projeto_de: 'ERP-MIG', cliente_para: 'TOTVS SA', projeto_para: 'ERP Migration', bu_id: 6, class_comercial: 'Serviço', tipo_faturamento: 'Fixed Price' },
+  ];
+  const insertDepara = db.prepare(
+    'INSERT INTO depara (cliente_de, projeto_de, cliente_para, projeto_para, bu_id, class_comercial, tipo_faturamento) VALUES (?, ?, ?, ?, ?, ?, ?)'
+  );
+  for (const d of deparas) {
+    insertDepara.run(d.cliente_de, d.projeto_de, d.cliente_para, d.projeto_para, d.bu_id, d.class_comercial, d.tipo_faturamento);
+  }
+
+  // ══════════════════════════════════════════
+  // 5. Receitas — Fevereiro/2026 (~R$4M total)
+  // ══════════════════════════════════════════
+  const receitasData = [
+    { cliente: 'Banco ABC', projeto: 'PIX Integration', bu_id: 1, receita_bruta: 520000, impostos: 54600, tipo_fat: 'Fixed Price' },
+    { cliente: 'Banco ABC', projeto: 'Open Banking', bu_id: 1, receita_bruta: 380000, impostos: 39900, tipo_fat: 'T&M' },
+    { cliente: 'First National Bank', projeto: 'Core Banking', bu_id: 2, receita_bruta: 450000, impostos: 47250, tipo_fat: 'Fixed Price' },
+    { cliente: 'First National Bank', projeto: 'Mobile App', bu_id: 2, receita_bruta: 180000, impostos: 18900, tipo_fat: 'T&M' },
+    { cliente: 'TechCorp Ltda', projeto: 'ERP Implementation', bu_id: 3, receita_bruta: 290000, impostos: 30450, tipo_fat: 'T&M' },
+    { cliente: 'TechCorp Ltda', projeto: 'Data Lake', bu_id: 3, receita_bruta: 145000, impostos: 15225, tipo_fat: 'T&M' },
+    { cliente: 'MegaRetail SA', projeto: 'E-Commerce Platform', bu_id: 4, receita_bruta: 310000, impostos: 32550, tipo_fat: 'Fixed Price' },
+    { cliente: 'MegaRetail SA', projeto: 'BI Dashboard', bu_id: 4, receita_bruta: 95000, impostos: 9975, tipo_fat: 'T&M' },
+    { cliente: 'HealthPlus Tech', projeto: 'Telemedicina', bu_id: 5, receita_bruta: 175000, impostos: 18375, tipo_fat: 'T&M' },
+    { cliente: 'HealthPlus Tech', projeto: 'Gestão Pacientes', bu_id: 5, receita_bruta: 120000, impostos: 12600, tipo_fat: 'Fixed Price' },
+    { cliente: 'AutoMakers BR', projeto: 'IoT Fleet', bu_id: 6, receita_bruta: 205000, impostos: 21525, tipo_fat: 'T&M' },
+    { cliente: 'LogiTrans', projeto: 'TMS v2', bu_id: 7, receita_bruta: 260000, impostos: 27300, tipo_fat: 'T&M' },
+    { cliente: 'CloudBase Inc', projeto: 'SaaS Platform', bu_id: 8, receita_bruta: 320000, impostos: 33600, tipo_fat: 'T&M' },
+    { cliente: 'SecureBank', projeto: 'Pentest Anual', bu_id: 12, receita_bruta: 85000, impostos: 8925, tipo_fat: 'Fixed Price' },
+    { cliente: 'Eyna', projeto: 'Eyna Core Platform', bu_id: 13, receita_bruta: 195000, impostos: 20475, tipo_fat: 'SaaS' },
+    { cliente: 'Intelipromo', projeto: 'Promotion Engine', bu_id: 14, receita_bruta: 160000, impostos: 16800, tipo_fat: 'SaaS' },
+    { cliente: 'FinServ Global', projeto: 'Risk Engine', bu_id: 1, receita_bruta: 110000, impostos: 11550, tipo_fat: 'Fixed Price' },
+  ];
+  const insertReceita = db.prepare(
+    'INSERT INTO receitas (mes, ano, cliente, projeto, bu_id, receita_bruta, impostos, receita_liquida, tipo_fat) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  );
+  for (const r of receitasData) {
+    insertReceita.run(2, 2026, r.cliente, r.projeto, r.bu_id, r.receita_bruta, r.impostos, r.receita_bruta - r.impostos, r.tipo_fat);
+  }
+
+  // ══════════════════════════════════════════
+  // 6. Custos Brutos — Fevereiro/2026
+  // ══════════════════════════════════════════
+  const custos = [
+    // COV Direto — Salários (conta 5, cod COV_DIR_SAL)
+    { bu_id: 1, conta_id: 5, valor: 185000, criterio: 'HC Ponderado', fonte: 'Folha', descricao: 'Salários Bank Fin BR', fornecedor: 'Folha de Pagamento' },
+    { bu_id: 2, conta_id: 5, valor: 142000, criterio: 'HC Ponderado', fonte: 'Folha', descricao: 'Salários Bank Fin US', fornecedor: 'Folha de Pagamento' },
+    { bu_id: 3, conta_id: 5, valor: 98000, criterio: 'HC Ponderado', fonte: 'Folha', descricao: 'Salários DT-Cristovão', fornecedor: 'Folha de Pagamento' },
+    { bu_id: 4, conta_id: 5, valor: 112000, criterio: 'HC Ponderado', fonte: 'Folha', descricao: 'Salários DT-Lucas', fornecedor: 'Folha de Pagamento' },
+    { bu_id: 5, conta_id: 5, valor: 87000, criterio: 'HC Ponderado', fonte: 'Folha', descricao: 'Salários DT-Nikolas', fornecedor: 'Folha de Pagamento' },
+    { bu_id: 6, conta_id: 5, valor: 95000, criterio: 'HC Ponderado', fonte: 'Folha', descricao: 'Salários DT-Salatiel', fornecedor: 'Folha de Pagamento' },
+    { bu_id: 7, conta_id: 5, valor: 165000, criterio: 'HC Ponderado', fonte: 'Folha', descricao: 'Salários Outsourcing BR', fornecedor: 'Folha de Pagamento' },
+    { bu_id: 8, conta_id: 5, valor: 128000, criterio: 'HC Ponderado', fonte: 'Folha', descricao: 'Salários Outsourcing US', fornecedor: 'Folha de Pagamento' },
+    { bu_id: 9, conta_id: 5, valor: 45000, criterio: 'Direto', fonte: 'Folha', descricao: 'Salários P&D', fornecedor: 'Folha de Pagamento' },
+    { bu_id: 12, conta_id: 5, valor: 52000, criterio: 'HC Ponderado', fonte: 'Folha', descricao: 'Salários Cyber', fornecedor: 'Folha de Pagamento' },
+    { bu_id: 13, conta_id: 5, valor: 68000, criterio: 'HC Ponderado', fonte: 'Folha', descricao: 'Salários Eyna', fornecedor: 'Folha de Pagamento' },
+    { bu_id: 14, conta_id: 5, valor: 72000, criterio: 'HC Ponderado', fonte: 'Folha', descricao: 'Salários Intelipromo', fornecedor: 'Folha de Pagamento' },
+    // COV Direto — Benefícios (conta 6)
+    { bu_id: 1, conta_id: 6, valor: 32000, criterio: 'HC Ponderado', fonte: 'RH', descricao: 'Benefícios Bank Fin BR', fornecedor: 'VR/VA/VT' },
+    { bu_id: 2, conta_id: 6, valor: 28000, criterio: 'HC Ponderado', fonte: 'RH', descricao: 'Benefícios Bank Fin US', fornecedor: 'Benefits' },
+    { bu_id: 7, conta_id: 6, valor: 24000, criterio: 'HC Ponderado', fonte: 'RH', descricao: 'Benefícios Outsourcing BR', fornecedor: 'VR/VA/VT' },
+    { bu_id: 8, conta_id: 6, valor: 22000, criterio: 'HC Ponderado', fonte: 'RH', descricao: 'Benefícios Outsourcing US', fornecedor: 'Benefits' },
+    // COV Indireto — Infra (conta 9)
+    { bu_id: 10, conta_id: 9, valor: 45000, criterio: 'Rateio Geral', fonte: 'Omie', descricao: 'AWS + Azure', fornecedor: 'AWS' },
+    { bu_id: 10, conta_id: 9, valor: 18000, criterio: 'Rateio Geral', fonte: 'Omie', descricao: 'Licenças GitHub/Jira', fornecedor: 'Atlassian' },
+    { bu_id: 10, conta_id: 9, valor: 12000, criterio: 'Rateio Geral', fonte: 'Omie', descricao: 'Slack Enterprise', fornecedor: 'Slack' },
+    // COV Indireto — Treinamentos (conta 10)
+    { bu_id: 10, conta_id: 10, valor: 15000, criterio: 'Rateio Geral', fonte: 'Omie', descricao: 'Udemy Business', fornecedor: 'Udemy' },
+    // SG&A — Administrativo (conta 13)
+    { bu_id: 10, conta_id: 13, valor: 85000, criterio: 'Rateio Geral', fonte: 'Folha', descricao: 'Equipe Corporativa', fornecedor: 'Folha de Pagamento' },
+    { bu_id: 10, conta_id: 13, valor: 12000, criterio: 'Rateio Geral', fonte: 'Omie', descricao: 'Contabilidade', fornecedor: 'BDO' },
+    // SG&A — Comercial (conta 14)
+    { bu_id: 10, conta_id: 14, valor: 35000, criterio: 'Rateio Geral', fonte: 'Folha', descricao: 'Equipe Comercial', fornecedor: 'Folha de Pagamento' },
+    // SG&A — Marketing (conta 15)
+    { bu_id: 10, conta_id: 15, valor: 22000, criterio: 'Rateio Geral', fonte: 'Omie', descricao: 'Marketing Digital', fornecedor: 'Agência MKT' },
+    // Custos Fixos — Aluguel (conta 18)
+    { bu_id: 10, conta_id: 18, valor: 42000, criterio: 'Rateio Geral', fonte: 'Omie', descricao: 'Aluguel escritório', fornecedor: 'Imobiliária' },
+    // Custos Fixos — Depreciação (conta 19)
+    { bu_id: 10, conta_id: 19, valor: 8500, criterio: 'Rateio Geral', fonte: 'Contabilidade', descricao: 'Depreciação equipamentos', fornecedor: 'Contabilidade' },
+  ];
+  const insertCusto = db.prepare(
+    'INSERT INTO custos_brutos (mes, ano, cenario, bu_id, conta_id, valor, criterio, fonte, descricao, fornecedor) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  );
+  for (const c of custos) {
+    insertCusto.run(2, 2026, 'Real', c.bu_id, c.conta_id, c.valor, c.criterio, c.fonte, c.descricao, c.fornecedor);
+  }
+
+  // ══════════════════════════════════════════
+  // 7. Base DRE — dados consolidados Fev/2026
+  // ══════════════════════════════════════════
+  const buNames = bus.map(b => b.nome);
+  const insertDre = db.prepare(
+    'INSERT INTO base_dre (mes, ano, cenario, bu_nome, cod_dre, nivel_1, nivel_2, conta_nome, valor, fonte) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
+  );
+
+  // Para cada BU que tem receita, inserir linhas de DRE
+  const buReceitaMap: Record<number, { bruta: number; impostos: number }> = {};
+  for (const r of receitasData) {
+    if (!buReceitaMap[r.bu_id]) buReceitaMap[r.bu_id] = { bruta: 0, impostos: 0 };
+    buReceitaMap[r.bu_id].bruta += r.receita_bruta;
+    buReceitaMap[r.bu_id].impostos += r.impostos;
+  }
+
+  for (const [buIdStr, rec] of Object.entries(buReceitaMap)) {
+    const buId = parseInt(buIdStr);
+    const buNome = buNames[buId - 1];
+    insertDre.run(2, 2026, 'Real', buNome, 'REC_BRUTA', 'Receita Bruta', null, 'Receita Bruta', rec.bruta, 'Importação');
+    insertDre.run(2, 2026, 'Real', buNome, 'IMPOSTOS', 'Receita Bruta', 'Impostos sobre Receita', 'Impostos sobre Receita', -rec.impostos, 'Importação');
+    insertDre.run(2, 2026, 'Real', buNome, 'REC_LIQ', 'Receita Líquida', null, 'Receita Líquida', rec.bruta - rec.impostos, 'Calculado');
+  }
+
+  // Custos por BU na DRE
+  for (const c of custos) {
+    const buNome = buNames[c.bu_id - 1];
+    const conta = contas.find(co => co.codigo === String(c.conta_id)) || contas[c.conta_id - 1];
+    const parentConta = conta?.parent_id ? contas[conta.parent_id - 1] : conta;
+    insertDre.run(2, 2026, 'Real', buNome, conta?.cod_dre || 'OTHER', parentConta?.nome || 'Outros', conta?.nome, conta?.nome || c.descricao, -c.valor, c.fonte);
+  }
+
+  // ══════════════════════════════════════════
+  // 8. Logs de processamento iniciais
+  // ══════════════════════════════════════════
+  const insertLog = db.prepare(
+    'INSERT INTO log_processamento (modulo, acao, arquivo_nome, linhas_processadas, status) VALUES (?, ?, ?, ?, ?)'
+  );
+  insertLog.run('Sistema', 'Inicialização', null, 0, 'OK');
+  insertLog.run('Receitas', 'Importação Mock', 'receitas_fev2026.xlsx', 17, 'OK');
+  insertLog.run('Custos', 'Importação Mock', 'custos_fev2026.xlsx', 26, 'OK');
+  insertLog.run('DRE', 'Consolidação', null, 45, 'OK');
+}
